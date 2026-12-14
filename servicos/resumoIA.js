@@ -4,8 +4,11 @@
 // chave propria - sem chave, as publicacoes continuam funcionando normalmente,
 // so sem o resumo. Chave gratuita (sem cartao de credito): https://console.groq.com/keys
 
-const { Groq, RateLimitError } = require('groq-sdk');
 const db = require('../db/conexao');
+
+function bibliotecaGroq() {
+  return require('groq-sdk');
+}
 
 // gpt-oss-120b e o principal (melhor qualidade). gpt-oss-20b e a reserva:
 // tem cota diaria propria e separada (nao compartilha com a principal), entao
@@ -21,26 +24,31 @@ Resuma a publicacao do Diario de Justica abaixo em portugues, cobrindo sempre es
 3. Prazo/data: se o texto mencionar prazo (quantos dias, a partir de quando) ou alguma data relevante, informe exatamente o que esta escrito. Senao, diga "sem prazo/data explicitos no texto".
 Seja objetivo (ate 5 frases curtas). Nao invente informacao que nao esteja no texto - se algo nao for identificavel, diga "nao identificado" em vez de omitir.`;
 
-function obterChave() {
-  const linha = db.prepare("SELECT valor FROM configuracoes WHERE chave = 'groq_chave'").get();
+const resumindo = new Set();
+
+function obterChave(escritorioId) {
+  const linha = db.prepare(
+    "SELECT valor FROM configuracoes WHERE chave = 'groq_chave' AND escritorio_id = ?"
+  ).get(escritorioId);
   return linha ? linha.valor : '';
 }
 
-function definirChave(chave) {
+function definirChave(chave, escritorioId) {
   db.prepare(`
-    INSERT INTO configuracoes (chave, valor) VALUES ('groq_chave', ?)
-    ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor
-  `).run(chave || '');
+    INSERT INTO configuracoes (escritorio_id, chave, valor) VALUES (?, 'groq_chave', ?)
+    ON CONFLICT(escritorio_id, chave) DO UPDATE SET valor = excluded.valor
+  `).run(escritorioId, chave || '');
 }
 
-async function resumir(texto) {
-  const chave = obterChave();
+async function resumir(texto, escritorioId) {
+  const chave = obterChave(escritorioId);
   if (!chave) {
     const erro = new Error('Chave da API Groq não configurada.');
     erro.semChave = true;
     throw erro;
   }
 
+  const { Groq, RateLimitError } = bibliotecaGroq();
   const groq = new Groq({ apiKey: chave });
   const mensagens = [
     { role: 'system', content: INSTRUCOES },
@@ -68,6 +76,7 @@ async function resumir(texto) {
 // Tambem tenta o modelo reserva se o principal estiver com a cota do dia
 // esgotada, pra nao dar falso negativo numa chave que na verdade funciona.
 async function testarConexao(chave) {
+  const { Groq, RateLimitError } = bibliotecaGroq();
   const groq = new Groq({ apiKey: chave });
   try {
     await groq.chat.completions.create({
@@ -95,14 +104,19 @@ function aguardar(ms) {
 // isolada (ex.: limite de uso gratuito) nao interrompe as demais.
 // Espera um pouco entre chamadas para respeitar o limite de 30 requisicoes
 // por minuto do plano gratuito da Groq.
-async function resumirPendentes() {
-  if (!obterChave()) return 0;
+async function resumirPendentes(escritorioId) {
+  if (!escritorioId || !obterChave(escritorioId)) return 0;
+  if (resumindo.has(escritorioId)) return 0;
+  resumindo.add(escritorioId);
 
-  const pendentes = db.prepare('SELECT id, texto FROM publicacoes WHERE resumo IS NULL').all();
+  const pendentes = db.prepare(
+    'SELECT id, texto FROM publicacoes WHERE resumo IS NULL AND escritorio_id = ?'
+  ).all(escritorioId);
   let resumidas = 0;
+  try {
   for (const pub of pendentes) {
     try {
-      const resumo = await resumir(pub.texto);
+      const resumo = await module.exports.resumir(pub.texto, escritorioId);
       db.prepare('UPDATE publicacoes SET resumo = ? WHERE id = ?').run(resumo, pub.id);
       resumidas++;
     } catch (erro) {
@@ -111,6 +125,9 @@ async function resumirPendentes() {
     await aguardar(2200);
   }
   return resumidas;
+  } finally {
+    resumindo.delete(escritorioId);
+  }
 }
 
 module.exports = { obterChave, definirChave, resumir, testarConexao, resumirPendentes };

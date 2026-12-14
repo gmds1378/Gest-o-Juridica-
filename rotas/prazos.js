@@ -2,6 +2,7 @@
 const express = require('express');
 const db = require('../db/conexao');
 const auditoria = require('../servicos/auditoria');
+const escopo = require('../servicos/escopo');
 
 const router = express.Router();
 
@@ -16,9 +17,10 @@ const SELECT_PRAZO = `
 
 // GET /api/prazos?inicio=&fim=&responsavelId=&concluido=
 router.get('/', (req, res) => {
+  const escritorioId = escopo.id(req);
   const { inicio, fim, responsavelId, concluido } = req.query;
-  let sql = SELECT_PRAZO + ' WHERE 1=1';
-  const params = [];
+  let sql = SELECT_PRAZO + ' WHERE pr.escritorio_id = ?';
+  const params = [escritorioId];
   if (inicio) { sql += ' AND pr.vencimento >= ?'; params.push(inicio); }
   if (fim) { sql += ' AND pr.vencimento <= ?'; params.push(fim); }
   if (responsavelId) { sql += ' AND pr.responsavel_id = ?'; params.push(responsavelId); }
@@ -28,20 +30,25 @@ router.get('/', (req, res) => {
 });
 
 router.get('/:id', (req, res) => {
-  const prazo = db.prepare(SELECT_PRAZO + ' WHERE pr.id = ?').get(req.params.id);
+  const prazo = db.prepare(SELECT_PRAZO + ' WHERE pr.id = ? AND pr.escritorio_id = ?')
+    .get(req.params.id, escopo.id(req));
   if (!prazo) return res.status(404).json({ erro: 'Prazo nao encontrado.' });
   res.json({ prazo });
 });
 
 router.post('/', (req, res) => {
+  const escritorioId = escopo.id(req);
   const { titulo, descricao, vencimento, processo_id, cliente_id, prioridade, responsavel_id } = req.body || {};
   if (!titulo || !titulo.trim()) return res.status(400).json({ erro: 'Informe o titulo do prazo.' });
   if (!vencimento) return res.status(400).json({ erro: 'Informe a data de vencimento.' });
+  escopo.exigirOpcional(db, 'processos', processo_id, escritorioId, 'Processo não encontrado.');
+  escopo.exigirOpcional(db, 'clientes', cliente_id, escritorioId, 'Cliente não encontrado.');
+  escopo.exigirOpcional(db, 'usuarios', responsavel_id, escritorioId, 'Responsável não encontrado.');
 
   const resultado = db.prepare(`
-    INSERT INTO prazos (titulo, descricao, vencimento, processo_id, cliente_id, prioridade, responsavel_id, criado_por)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(titulo.trim(), descricao || null, vencimento, processo_id || null, cliente_id || null,
+    INSERT INTO prazos (escritorio_id, titulo, descricao, vencimento, processo_id, cliente_id, prioridade, responsavel_id, criado_por)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(escritorioId, titulo.trim(), descricao || null, vencimento, processo_id || null, cliente_id || null,
     prioridade || 'media', responsavel_id || null, req.session.usuario.id);
 
   const prazo = db.prepare(SELECT_PRAZO + ' WHERE pr.id = ?').get(resultado.lastInsertRowid);
@@ -50,19 +57,23 @@ router.post('/', (req, res) => {
 });
 
 router.put('/:id', (req, res) => {
-  const existente = db.prepare('SELECT * FROM prazos WHERE id = ?').get(req.params.id);
+  const escritorioId = escopo.id(req);
+  const existente = escopo.buscar(db, 'prazos', req.params.id, escritorioId);
   if (!existente) return res.status(404).json({ erro: 'Prazo nao encontrado.' });
 
   const { titulo, descricao, vencimento, processo_id, cliente_id, prioridade, responsavel_id, concluido } = req.body || {};
   if (!titulo || !titulo.trim()) return res.status(400).json({ erro: 'Informe o titulo do prazo.' });
   if (!vencimento) return res.status(400).json({ erro: 'Informe a data de vencimento.' });
+  escopo.exigirOpcional(db, 'processos', processo_id, escritorioId, 'Processo não encontrado.');
+  escopo.exigirOpcional(db, 'clientes', cliente_id, escritorioId, 'Cliente não encontrado.');
+  escopo.exigirOpcional(db, 'usuarios', responsavel_id, escritorioId, 'Responsável não encontrado.');
 
   db.prepare(`
     UPDATE prazos SET titulo = ?, descricao = ?, vencimento = ?, processo_id = ?, cliente_id = ?,
       prioridade = ?, responsavel_id = ?, concluido = ?, atualizado_em = datetime('now', 'localtime')
-    WHERE id = ?
+    WHERE id = ? AND escritorio_id = ?
   `).run(titulo.trim(), descricao || null, vencimento, processo_id || null, cliente_id || null,
-    prioridade || 'media', responsavel_id || null, concluido ? 1 : 0, req.params.id);
+    prioridade || 'media', responsavel_id || null, concluido ? 1 : 0, req.params.id, escritorioId);
 
   const prazo = db.prepare(SELECT_PRAZO + ' WHERE pr.id = ?').get(req.params.id);
   // Mudanca de data de prazo e o tipo de alteracao que alguem vai querer rastrear depois.
@@ -78,12 +89,13 @@ router.put('/:id', (req, res) => {
 
 // PATCH /api/prazos/:id/concluir - alterna o checkbox de concluido
 router.patch('/:id/concluir', (req, res) => {
-  const existente = db.prepare('SELECT * FROM prazos WHERE id = ?').get(req.params.id);
+  const escritorioId = escopo.id(req);
+  const existente = escopo.buscar(db, 'prazos', req.params.id, escritorioId);
   if (!existente) return res.status(404).json({ erro: 'Prazo nao encontrado.' });
 
   const novoValor = existente.concluido ? 0 : 1;
-  db.prepare(`UPDATE prazos SET concluido = ?, atualizado_em = datetime('now', 'localtime') WHERE id = ?`)
-    .run(novoValor, req.params.id);
+  db.prepare(`UPDATE prazos SET concluido = ?, atualizado_em = datetime('now', 'localtime') WHERE id = ? AND escritorio_id = ?`)
+    .run(novoValor, req.params.id, escritorioId);
 
   const prazo = db.prepare(SELECT_PRAZO + ' WHERE pr.id = ?').get(req.params.id);
   auditoria.registrar(req, {
@@ -94,9 +106,10 @@ router.patch('/:id/concluir', (req, res) => {
 });
 
 router.delete('/:id', (req, res) => {
-  const existente = db.prepare('SELECT * FROM prazos WHERE id = ?').get(req.params.id);
+  const escritorioId = escopo.id(req);
+  const existente = escopo.buscar(db, 'prazos', req.params.id, escritorioId);
   if (!existente) return res.status(404).json({ erro: 'Prazo nao encontrado.' });
-  db.prepare('DELETE FROM prazos WHERE id = ?').run(req.params.id);
+  db.prepare('DELETE FROM prazos WHERE id = ? AND escritorio_id = ?').run(req.params.id, escritorioId);
   auditoria.registrar(req, {
     acao: 'excluiu', entidade: 'prazos', entidadeId: existente.id,
     descricao: `"${existente.titulo}" (vencimento ${existente.vencimento})`

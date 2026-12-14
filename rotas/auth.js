@@ -10,7 +10,7 @@ const bcrypt = require('bcryptjs');
 const rateLimit = require('express-rate-limit');
 const db = require('../db/conexao');
 const auditoria = require('../servicos/auditoria');
-const { TAMANHO_MINIMO_SENHA } = require('../middleware/autenticacao');
+const { TAMANHO_MINIMO_SENHA, completarSessao } = require('../middleware/autenticacao');
 
 const router = express.Router();
 
@@ -26,13 +26,16 @@ const limitadorLogin = rateLimit({
 });
 
 function dadosDaSessao(usuario) {
+  const escritorio = db.prepare('SELECT nome FROM escritorios WHERE id = ?').get(usuario.escritorio_id);
   return {
     id: usuario.id,
     nome: usuario.nome,
     login: usuario.login,
     perfil: usuario.perfil,
     cor: usuario.cor,
-    senha_provisoria: !!usuario.senha_provisoria
+    senha_provisoria: !!usuario.senha_provisoria,
+    escritorio_id: usuario.escritorio_id,
+    escritorio_nome: escritorio ? escritorio.nome : 'Escritório'
   };
 }
 
@@ -48,10 +51,21 @@ router.post('/login', limitadorLogin, (req, res) => {
     return res.status(400).json({ erro: 'Informe login e senha.' });
   }
 
-  const usuario = db.prepare('SELECT * FROM usuarios WHERE login = ? AND ativo = 1').get(login.trim());
-  if (!usuario || !bcrypt.compareSync(senha, usuario.senha_hash)) {
+  let sql = 'SELECT * FROM usuarios WHERE login = ? AND ativo = 1';
+  const params = [login.trim()];
+  if (req.body.escritorio_id) {
+    sql += ' AND escritorio_id = ?';
+    params.push(req.body.escritorio_id);
+  }
+  const encontrados = db.prepare(sql).all(...params);
+  const validos = encontrados.filter((u) => bcrypt.compareSync(senha, u.senha_hash));
+  if (validos.length !== 1) {
+    if (encontrados.length > 1) {
+      return res.status(409).json({ erro: 'Há mais de uma conta com esse login. Informe o escritório.' });
+    }
     return res.status(401).json({ erro: 'Login ou senha invalidos.' });
   }
+  const usuario = validos[0];
 
   req.session.usuario = dadosDaSessao(usuario);
   auditoria.registrar(req, { acao: 'entrou', entidade: 'sessao', entidadeId: usuario.id, descricao: 'Login por usuário e senha' });
@@ -71,6 +85,7 @@ router.get('/me', (req, res) => {
   if (!req.session || !req.session.usuario) {
     return res.status(401).json({ erro: 'Nao autenticado.' });
   }
+  completarSessao(req);
   res.json({ usuario: req.session.usuario });
 });
 
@@ -80,6 +95,7 @@ router.put('/me', (req, res) => {
   if (!req.session || !req.session.usuario) {
     return res.status(401).json({ erro: 'Nao autenticado.' });
   }
+  completarSessao(req);
 
   const { nome, login, senha_atual, nova_senha } = req.body || {};
   if (!nome || !nome.trim()) {
@@ -93,7 +109,9 @@ router.put('/me', (req, res) => {
   const novoLogin = login.trim();
 
   if (novoLogin !== usuario.login) {
-    const conflito = db.prepare('SELECT id FROM usuarios WHERE login = ? AND id != ?').get(novoLogin, usuario.id);
+    const conflito = db.prepare(
+      'SELECT id FROM usuarios WHERE login = ? AND escritorio_id = ? AND id != ?'
+    ).get(novoLogin, usuario.escritorio_id, usuario.id);
     if (conflito) {
       return res.status(409).json({ erro: 'Já existe um usuário com esse login.' });
     }
@@ -134,7 +152,10 @@ router.get('/usuarios', (req, res) => {
   if (!req.session || !req.session.usuario) {
     return res.status(401).json({ erro: 'Nao autenticado.' });
   }
-  const usuarios = db.prepare('SELECT id, nome, login, perfil, cor FROM usuarios WHERE ativo = 1 ORDER BY nome').all();
+  completarSessao(req);
+  const usuarios = db.prepare(
+    'SELECT id, nome, login, perfil, cor FROM usuarios WHERE ativo = 1 AND escritorio_id = ? ORDER BY nome'
+  ).all(req.session.usuario.escritorio_id);
   res.json({ usuarios });
 });
 
@@ -224,7 +245,11 @@ router.get('/google/callback', async (req, res) => {
   }
 
   const email = perfil.email.trim().toLowerCase();
-  const usuario = db.prepare('SELECT * FROM usuarios WHERE lower(email) = ? AND ativo = 1').get(email);
+  const contas = db.prepare('SELECT * FROM usuarios WHERE lower(email) = ? AND ativo = 1').all(email);
+  if (contas.length > 1) {
+    return falhar('Este e-mail está em mais de um escritório. Fale com o administrador.');
+  }
+  const usuario = contas[0];
   if (!usuario) {
     // Sem autocadastro: e-mail desconhecido nao vira conta nova.
     console.warn(`[Google] Tentativa de login com e-mail nao autorizado: ${email}`);

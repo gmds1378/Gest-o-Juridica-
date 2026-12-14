@@ -15,7 +15,7 @@ const provedores = {
   datajud
 };
 
-let loteEmAndamento = false;
+const loteEmAndamento = new Set();
 
 function obterProvedor(nome) {
   const chave = nome || process.env.MOVIMENTACAO_PROVEDOR || 'datajud';
@@ -41,9 +41,9 @@ function fingerprintDe(movimento) {
 
 const inserirMovimento = db.prepare(`
   INSERT OR IGNORE INTO movimentacoes
-    (processo_id, origem, codigo_externo, nome, ocorrido_em, tribunal, orgao_julgador,
+    (escritorio_id, processo_id, origem, codigo_externo, nome, ocorrido_em, tribunal, orgao_julgador,
      complementos, fingerprint, historico_inicial, lida)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `);
 
 const atualizarMeta = db.prepare(`
@@ -58,13 +58,14 @@ const atualizarMeta = db.prepare(`
   WHERE id = ?
 `);
 
-function gravarMovimentos(processoId, origem, movimentos, { inicial, tribunal }) {
+function gravarMovimentos(processoId, origem, movimentos, { inicial, tribunal, escritorioId }) {
   let novos = 0;
   db.exec('BEGIN IMMEDIATE');
   try {
     for (const m of movimentos) {
       const fp = fingerprintDe(m);
       const resultado = inserirMovimento.run(
+        escritorioId || 1,
         processoId,
         origem,
         m.codigo,
@@ -146,7 +147,7 @@ async function sincronizarProcesso(processoId, opcoes = {}) {
       numeroCnj: destino.numeroNormalizado,
       aliasTribunal: destino.alias,
       url: destino.url
-    }, { fetchImpl: opcoes.fetchImpl });
+    }, { fetchImpl: opcoes.fetchImpl, escritorioId: processo.escritorio_id });
   } catch (erro) {
     const tipo = erro.tipo || 'sync_failed';
     registrarMeta(processoId, {
@@ -166,7 +167,8 @@ async function sincronizarProcesso(processoId, opcoes = {}) {
   const recebidos = consulta.movimentos.length;
   const novos = gravarMovimentos(processoId, origem, consulta.movimentos, {
     inicial,
-    tribunal: consulta.tribunal || destino.sigla
+    tribunal: consulta.tribunal || destino.sigla,
+    escritorioId: processo.escritorio_id
   });
 
   registrarMeta(processoId, {
@@ -194,18 +196,23 @@ function esperar(ms) {
 }
 
 async function sincronizarPendentes(opcoes = {}) {
-  if (loteEmAndamento) {
+  const trava = opcoes.escritorioId || '*';
+  if (loteEmAndamento.has(trava)) {
     return { ok: false, erro: 'Já existe uma sincronização de movimentações em andamento.' };
   }
-  if (!datajud.obterChave() && !opcoes.provedor) {
+  if (!opcoes.provedor && !datajud.obterChave(opcoes.escritorioId)) {
     return { ok: false, erro: 'Chave da API DataJud não configurada (DATAJUD_API_KEY).' };
   }
 
-  loteEmAndamento = true;
+  loteEmAndamento.add(trava);
   const tamanho = opcoes.tamanhoLote || TAMANHO_LOTE;
   const pausa = opcoes.pausaMs != null ? opcoes.pausaMs : datajud.intervaloMinimoMs();
 
   try {
+    const filtroEscritorio = opcoes.escritorioId ? 'AND escritorio_id = ?' : '';
+    const params = [IDADE_MINIMA_RESYNC];
+    if (opcoes.escritorioId) params.push(opcoes.escritorioId);
+    params.push(tamanho);
     const processos = db.prepare(`
       SELECT id FROM processos
       WHERE status = 'ativo'
@@ -214,9 +221,10 @@ async function sincronizarPendentes(opcoes = {}) {
           movimentacao_tentativa_em IS NULL
           OR movimentacao_tentativa_em < datetime('now', 'localtime', ?)
         )
+        ${filtroEscritorio}
       ORDER BY movimentacao_tentativa_em IS NULL DESC, movimentacao_tentativa_em ASC
       LIMIT ?
-    `).all(IDADE_MINIMA_RESYNC, tamanho);
+    `).all(...params);
 
     const resultados = [];
     for (const [i, p] of processos.entries()) {
@@ -234,7 +242,7 @@ async function sincronizarPendentes(opcoes = {}) {
 
     return { ok: true, processados: resultados.length, resultados };
   } finally {
-    loteEmAndamento = false;
+    loteEmAndamento.delete(trava);
   }
 }
 
@@ -252,15 +260,15 @@ function marcarLidas(processoId) {
   `).run(processoId);
 }
 
-function alertasNaoLidos() {
+function alertasNaoLidos(escritorioId) {
   return db.prepare(`
     SELECT m.id, m.nome, m.ocorrido_em, m.processo_id, p.numero_cnj
     FROM movimentacoes m
     JOIN processos p ON p.id = m.processo_id
-    WHERE m.historico_inicial = 0 AND m.lida = 0
+    WHERE m.historico_inicial = 0 AND m.lida = 0 AND p.escritorio_id = ?
     ORDER BY m.ocorrido_em DESC, m.id DESC
     LIMIT 40
-  `).all();
+  `).all(escritorioId);
 }
 
 module.exports = {

@@ -9,6 +9,7 @@ const express = require('express');
 const bcrypt = require('bcryptjs');
 const db = require('../db/conexao');
 const { exigirAdmin } = require('../middleware/autenticacao');
+const escopo = require('../servicos/escopo');
 const auditoria = require('../servicos/auditoria');
 
 const router = express.Router();
@@ -41,7 +42,10 @@ function validarEntrada({ nome, login, email, perfil }) {
 
 // GET /api/usuarios
 router.get('/', (req, res) => {
-  const usuarios = db.prepare(`SELECT ${CAMPOS_PUBLICOS} FROM usuarios ORDER BY ativo DESC, nome`).all();
+  const escritorioId = escopo.id(req);
+  const usuarios = db.prepare(
+    `SELECT ${CAMPOS_PUBLICOS} FROM usuarios WHERE escritorio_id = ? ORDER BY ativo DESC, nome`
+  ).all(escritorioId);
   res.json({ usuarios });
 });
 
@@ -51,21 +55,23 @@ router.post('/', (req, res) => {
   const erro = validarEntrada({ nome, login, email, perfil });
   if (erro) return res.status(400).json({ erro });
 
+  const escritorioId = escopo.id(req);
   const loginLimpo = login.trim();
   const emailLimpo = normalizarEmail(email);
 
-  if (db.prepare('SELECT id FROM usuarios WHERE login = ?').get(loginLimpo)) {
+  if (db.prepare('SELECT id FROM usuarios WHERE login = ? AND escritorio_id = ?').get(loginLimpo, escritorioId)) {
     return res.status(409).json({ erro: 'Já existe um usuário com esse login.' });
   }
-  if (emailLimpo && db.prepare('SELECT id FROM usuarios WHERE lower(email) = ?').get(emailLimpo)) {
+  if (emailLimpo && db.prepare('SELECT id FROM usuarios WHERE lower(email) = ? AND escritorio_id = ?').get(emailLimpo, escritorioId)) {
     return res.status(409).json({ erro: 'Já existe um usuário com esse e-mail.' });
   }
 
   const senhaProvisoria = gerarSenhaProvisoria();
   const resultado = db.prepare(`
-    INSERT INTO usuarios (nome, login, email, senha_hash, perfil, cor, senha_provisoria)
-    VALUES (?, ?, ?, ?, ?, ?, 1)
+    INSERT INTO usuarios (escritorio_id, nome, login, email, senha_hash, perfil, cor, senha_provisoria)
+    VALUES (?, ?, ?, ?, ?, ?, ?, 1)
   `).run(
+    escritorioId,
     nome.trim(),
     loginLimpo,
     emailLimpo,
@@ -86,7 +92,8 @@ router.post('/', (req, res) => {
 
 // PUT /api/usuarios/:id - dados cadastrais (nao mexe em senha)
 router.put('/:id', (req, res) => {
-  const alvo = db.prepare('SELECT * FROM usuarios WHERE id = ?').get(req.params.id);
+  const escritorioId = escopo.id(req);
+  const alvo = escopo.buscar(db, 'usuarios', req.params.id, escritorioId);
   if (!alvo) return res.status(404).json({ erro: 'Usuário não encontrado.' });
 
   const { nome, login, email, perfil, cor } = req.body || {};
@@ -96,16 +103,16 @@ router.put('/:id', (req, res) => {
   const loginLimpo = login.trim();
   const emailLimpo = normalizarEmail(email);
 
-  if (db.prepare('SELECT id FROM usuarios WHERE login = ? AND id != ?').get(loginLimpo, alvo.id)) {
+  if (db.prepare('SELECT id FROM usuarios WHERE login = ? AND escritorio_id = ? AND id != ?').get(loginLimpo, escritorioId, alvo.id)) {
     return res.status(409).json({ erro: 'Já existe um usuário com esse login.' });
   }
-  if (emailLimpo && db.prepare('SELECT id FROM usuarios WHERE lower(email) = ? AND id != ?').get(emailLimpo, alvo.id)) {
+  if (emailLimpo && db.prepare('SELECT id FROM usuarios WHERE lower(email) = ? AND escritorio_id = ? AND id != ?').get(emailLimpo, escritorioId, alvo.id)) {
     return res.status(409).json({ erro: 'Já existe um usuário com esse e-mail.' });
   }
 
   // Rebaixar o ultimo admin deixaria o sistema sem quem administra.
   const novoPerfil = perfil || alvo.perfil;
-  if (alvo.perfil === 'admin' && novoPerfil !== 'admin' && contarAdminsAtivos(alvo.id) === 0) {
+  if (alvo.perfil === 'admin' && novoPerfil !== 'admin' && contarAdminsAtivos(alvo.id, escritorioId) === 0) {
     return res.status(400).json({ erro: 'Este é o único administrador ativo. Promova outra pessoa antes de rebaixá-lo.' });
   }
 
@@ -127,7 +134,7 @@ router.put('/:id', (req, res) => {
 
 // POST /api/usuarios/:id/resetar-senha - gera nova senha provisoria
 router.post('/:id/resetar-senha', (req, res) => {
-  const alvo = db.prepare('SELECT * FROM usuarios WHERE id = ?').get(req.params.id);
+  const alvo = escopo.buscar(db, 'usuarios', req.params.id, escopo.id(req));
   if (!alvo) return res.status(404).json({ erro: 'Usuário não encontrado.' });
 
   const senhaProvisoria = gerarSenhaProvisoria();
@@ -147,7 +154,8 @@ router.post('/:id/resetar-senha', (req, res) => {
 
 // PATCH /api/usuarios/:id/ativo - ativa ou desativa o acesso
 router.patch('/:id/ativo', (req, res) => {
-  const alvo = db.prepare('SELECT * FROM usuarios WHERE id = ?').get(req.params.id);
+  const escritorioId = escopo.id(req);
+  const alvo = escopo.buscar(db, 'usuarios', req.params.id, escritorioId);
   if (!alvo) return res.status(404).json({ erro: 'Usuário não encontrado.' });
 
   if (alvo.id === req.session.usuario.id) {
@@ -155,7 +163,7 @@ router.patch('/:id/ativo', (req, res) => {
   }
 
   const novoAtivo = alvo.ativo ? 0 : 1;
-  if (!novoAtivo && alvo.perfil === 'admin' && contarAdminsAtivos(alvo.id) === 0) {
+  if (!novoAtivo && alvo.perfil === 'admin' && contarAdminsAtivos(alvo.id, escritorioId) === 0) {
     return res.status(400).json({ erro: 'Este é o único administrador ativo. Promova outra pessoa antes de desativá-lo.' });
   }
 
@@ -172,10 +180,10 @@ router.patch('/:id/ativo', (req, res) => {
 
 // Usuarios nunca sao excluidos, so desativados: prazos, documentos e a propria
 // auditoria referenciam quem fez cada coisa, e esse historico precisa sobreviver.
-function contarAdminsAtivos(exceto) {
+function contarAdminsAtivos(exceto, escritorioId) {
   const { total } = db.prepare(
-    "SELECT COUNT(*) AS total FROM usuarios WHERE perfil = 'admin' AND ativo = 1 AND id != ?"
-  ).get(exceto);
+    "SELECT COUNT(*) AS total FROM usuarios WHERE perfil = 'admin' AND ativo = 1 AND escritorio_id = ? AND id != ?"
+  ).get(escritorioId, exceto);
   return total;
 }
 

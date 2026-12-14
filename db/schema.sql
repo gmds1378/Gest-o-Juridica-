@@ -4,20 +4,31 @@
 PRAGMA foreign_keys = ON;
 
 -- ---------------------------------------------------------------------
--- Usuarios do escritorio (login fixo: 1 administrador + 2 usuarias)
+-- Escritorio. Uma instalacao pode ter varios. O que ja existia vira o 1.
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS escritorios (
+  id        INTEGER PRIMARY KEY AUTOINCREMENT,
+  nome      TEXT NOT NULL,
+  criado_em TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+);
+
+-- ---------------------------------------------------------------------
+-- Usuarios. O login e unico dentro do escritorio, nao na instalacao.
 -- ---------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS usuarios (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  escritorio_id INTEGER NOT NULL DEFAULT 1 REFERENCES escritorios(id),
   nome          TEXT NOT NULL,
-  login         TEXT NOT NULL UNIQUE,
+  login         TEXT NOT NULL,
   senha_hash    TEXT NOT NULL,
   perfil        TEXT NOT NULL DEFAULT 'usuario' CHECK (perfil IN ('admin', 'usuario')),
   cor           TEXT NOT NULL DEFAULT '#64748b',   -- cor usada para identificar o usuario em cards/agenda
   ativo         INTEGER NOT NULL DEFAULT 1,
   email             TEXT,                          -- usado no login com Google (e-mail autorizado pelo admin)
-  google_sub        TEXT UNIQUE,                   -- id permanente da conta Google, preenchido no 1o login
+  google_sub        TEXT,                          -- id permanente da conta Google, preenchido no 1o login
   senha_provisoria  INTEGER NOT NULL DEFAULT 0,    -- 1 = precisa trocar a senha antes de usar o sistema
-  criado_em     TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+  criado_em     TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  UNIQUE (escritorio_id, login)
 );
 
 -- Os indices unicos de email e google_sub sao criados em db/conexao.js, depois
@@ -42,6 +53,7 @@ CREATE INDEX IF NOT EXISTS idx_sessoes_expira ON sessoes(expira_em);
 -- ---------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS auditoria (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  escritorio_id INTEGER NOT NULL DEFAULT 1 REFERENCES escritorios(id),
   usuario_id    INTEGER REFERENCES usuarios(id) ON DELETE SET NULL,
   usuario_nome  TEXT NOT NULL DEFAULT '',   -- copia do nome, para o registro sobreviver a exclusao do usuario
   acao          TEXT NOT NULL,              -- criou | alterou | excluiu
@@ -60,6 +72,7 @@ CREATE INDEX IF NOT EXISTS idx_auditoria_entidade ON auditoria(entidade, entidad
 -- ---------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS clientes (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  escritorio_id INTEGER NOT NULL DEFAULT 1 REFERENCES escritorios(id),
   nome          TEXT NOT NULL,
   documento     TEXT,                 -- CPF ou CNPJ
   telefone      TEXT,
@@ -74,6 +87,7 @@ CREATE TABLE IF NOT EXISTS clientes (
 -- ---------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS processos (
   id                INTEGER PRIMARY KEY AUTOINCREMENT,
+  escritorio_id     INTEGER NOT NULL DEFAULT 1 REFERENCES escritorios(id),
   cliente_id        INTEGER NOT NULL REFERENCES clientes(id) ON DELETE CASCADE,
   numero_cnj        TEXT,                 -- numero no padrao CNJ (NNNNNNN-DD.AAAA.J.TR.OOOO)
   vara_comarca      TEXT,
@@ -102,9 +116,11 @@ CREATE INDEX IF NOT EXISTS idx_processos_status ON processos(status);
 -- Etiquetas coloridas (organizacao livre) e vinculo N:N com processos
 -- ---------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS etiquetas (
-  id    INTEGER PRIMARY KEY AUTOINCREMENT,
-  nome  TEXT NOT NULL UNIQUE,
-  cor   TEXT NOT NULL DEFAULT '#64748b'
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  escritorio_id INTEGER NOT NULL DEFAULT 1 REFERENCES escritorios(id),
+  nome          TEXT NOT NULL,
+  cor           TEXT NOT NULL DEFAULT '#64748b',
+  UNIQUE (escritorio_id, nome)
 );
 
 CREATE TABLE IF NOT EXISTS processos_etiquetas (
@@ -117,8 +133,10 @@ CREATE TABLE IF NOT EXISTS processos_etiquetas (
 -- Categorias de modelos (customizaveis pelo usuario)
 -- ---------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS categorias_modelos (
-  id    INTEGER PRIMARY KEY AUTOINCREMENT,
-  nome  TEXT NOT NULL UNIQUE
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  escritorio_id INTEGER NOT NULL DEFAULT 1 REFERENCES escritorios(id),
+  nome          TEXT NOT NULL,
+  UNIQUE (escritorio_id, nome)
 );
 
 -- ---------------------------------------------------------------------
@@ -128,6 +146,7 @@ CREATE TABLE IF NOT EXISTS categorias_modelos (
 -- ---------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS modelos (
   id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  escritorio_id   INTEGER NOT NULL DEFAULT 1 REFERENCES escritorios(id),
   titulo          TEXT NOT NULL,
   categoria_id    INTEGER REFERENCES categorias_modelos(id) ON DELETE SET NULL,
   nome_arquivo    TEXT NOT NULL DEFAULT '',   -- nome original do arquivo (para exibir/baixar)
@@ -145,6 +164,7 @@ CREATE TABLE IF NOT EXISTS modelos (
 -- ---------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS documentos (
   id                INTEGER PRIMARY KEY AUTOINCREMENT,
+  escritorio_id     INTEGER NOT NULL DEFAULT 1 REFERENCES escritorios(id),
   titulo            TEXT NOT NULL,
   nome_arquivo      TEXT NOT NULL DEFAULT '',
   caminho_arquivo   TEXT NOT NULL DEFAULT '',   -- nome interno (Drive ou uploads/documentos/)
@@ -167,6 +187,7 @@ CREATE INDEX IF NOT EXISTS idx_documentos_processo ON documentos(processo_id);
 -- ---------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS prazos (
   id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  escritorio_id  INTEGER NOT NULL DEFAULT 1 REFERENCES escritorios(id),
   titulo         TEXT NOT NULL,
   descricao      TEXT,
   vencimento     TEXT NOT NULL,        -- data ISO (AAAA-MM-DD)
@@ -188,6 +209,7 @@ CREATE INDEX IF NOT EXISTS idx_prazos_responsavel ON prazos(responsavel_id);
 -- ---------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS anotacoes (
   id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  escritorio_id  INTEGER NOT NULL DEFAULT 1 REFERENCES escritorios(id),
   titulo         TEXT NOT NULL DEFAULT '',
   conteudo       TEXT NOT NULL DEFAULT '',
   processo_id    INTEGER REFERENCES processos(id) ON DELETE SET NULL,
@@ -202,18 +224,21 @@ CREATE TABLE IF NOT EXISTS anotacoes (
 -- Feriados (usados na calculadora de prazos em dias uteis)
 -- ---------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS feriados (
-  id          INTEGER PRIMARY KEY AUTOINCREMENT,
-  data        TEXT NOT NULL UNIQUE,   -- AAAA-MM-DD
-  descricao   TEXT NOT NULL,
-  abrangencia TEXT NOT NULL DEFAULT 'nacional' CHECK (abrangencia IN ('nacional', 'estadual', 'municipal'))
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  escritorio_id INTEGER NOT NULL DEFAULT 1 REFERENCES escritorios(id),
+  data          TEXT NOT NULL,   -- AAAA-MM-DD
+  descricao     TEXT NOT NULL,
+  abrangencia   TEXT NOT NULL DEFAULT 'nacional' CHECK (abrangencia IN ('nacional', 'estadual', 'municipal')),
+  UNIQUE (escritorio_id, data)
 );
 
 -- ---------------------------------------------------------------------
 -- Atalhos (links de tribunais e outros sites uteis), exibidos no Painel
 -- ---------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS atalhos (
-  id        INTEGER PRIMARY KEY AUTOINCREMENT,
-  titulo    TEXT NOT NULL,
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  escritorio_id INTEGER NOT NULL DEFAULT 1 REFERENCES escritorios(id),
+  titulo        TEXT NOT NULL,
   url       TEXT NOT NULL,
   criado_em TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
 );
@@ -223,8 +248,10 @@ CREATE TABLE IF NOT EXISTS atalhos (
 -- de intimacoes da AASP. Somente o administrador pode ver/editar.
 -- ---------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS configuracoes (
-  chave TEXT PRIMARY KEY,
-  valor TEXT
+  escritorio_id INTEGER NOT NULL DEFAULT 1 REFERENCES escritorios(id),
+  chave         TEXT NOT NULL,
+  valor         TEXT,
+  PRIMARY KEY (escritorio_id, chave)
 );
 
 -- ---------------------------------------------------------------------
@@ -235,8 +262,9 @@ CREATE TABLE IF NOT EXISTS configuracoes (
 -- ---------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS publicacoes (
   id                    INTEGER PRIMARY KEY AUTOINCREMENT,
+  escritorio_id         INTEGER NOT NULL DEFAULT 1 REFERENCES escritorios(id),
   origem                TEXT NOT NULL DEFAULT 'aasp',
-  codigo_externo        TEXT UNIQUE,   -- id da publicacao na origem (evita duplicar)
+  codigo_externo        TEXT,   -- id da publicacao na origem (evita duplicar dentro do escritorio)
   numero_processo       TEXT,          -- numero unico do processo (padrao CNJ), se veio na publicacao
   titulo                TEXT NOT NULL,
   texto                 TEXT NOT NULL,
@@ -246,7 +274,8 @@ CREATE TABLE IF NOT EXISTS publicacoes (
   lida                  INTEGER NOT NULL DEFAULT 0,
   prazo_id              INTEGER REFERENCES prazos(id) ON DELETE SET NULL,    -- preenchido quando um prazo e criado a partir daqui
   resumo                TEXT,          -- resumo gerado por IA (opcional, so com chave Claude configurada)
-  criado_em             TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+  criado_em             TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  UNIQUE (escritorio_id, codigo_externo)
 );
 
 CREATE INDEX IF NOT EXISTS idx_publicacoes_lida ON publicacoes(lida);
@@ -259,6 +288,7 @@ CREATE INDEX IF NOT EXISTS idx_publicacoes_lida ON publicacoes(lida);
 -- ---------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS movimentacoes (
   id               INTEGER PRIMARY KEY AUTOINCREMENT,
+  escritorio_id    INTEGER NOT NULL DEFAULT 1 REFERENCES escritorios(id),
   processo_id      INTEGER NOT NULL REFERENCES processos(id) ON DELETE CASCADE,
   origem           TEXT NOT NULL DEFAULT 'datajud',
   codigo_externo   TEXT,

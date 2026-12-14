@@ -81,11 +81,17 @@ ACERVO="${RCLONE_ACERVO:-gdrive:AcervoDocumentos}"
 if command -v rclone >/dev/null 2>&1; then
 	rclone delete "$ACERVO/lixeira" --min-age 60d --quiet || true
 	rclone rmdirs "$ACERVO/lixeira" --leave-root --quiet || true
+	while IFS= read -r nome; do
+		nome="${nome%/}"
+		case "$nome" in
+			escritorio-*)
+				rclone delete "$ACERVO/$nome/lixeira" --min-age 60d --quiet || true
+				rclone rmdirs "$ACERVO/$nome/lixeira" --leave-root --quiet || true
+				;;
+		esac
+	done < <(rclone lsf "$ACERVO" --dirs-only 2>/dev/null || true)
 fi
-LIXEIRA_LOCAL="$PROJETO/uploads/documentos/lixeira"
-if [ -d "$LIXEIRA_LOCAL" ]; then
-	find "$LIXEIRA_LOCAL" -type f -mtime +60 -delete 2>/dev/null || true
-fi
+find "$PROJETO/uploads" -path '*/documentos/lixeira/*' -type f -mtime +60 -delete 2>/dev/null || true
 if command -v sqlite3 >/dev/null 2>&1; then
 	sqlite3 "$PROJETO/dados/escritorio.db" \
 		"DELETE FROM documentos WHERE excluido_em IS NOT NULL AND excluido_em <= datetime('now','localtime','-60 days');" \
@@ -96,5 +102,10 @@ fi
 # --- Limpeza local --------------------------------------------------------
 # Localmente basta uma janela curta: a copia longa fica no Drive.
 find "$PASTA_BACKUP" -maxdepth 1 -type d -name '20*' -mtime +7 -exec rm -rf {} + 2>/dev/null || true
+
+if command -v node >/dev/null 2>&1; then
+	node "$PROJETO/implantacao/exportar-escritorio.js" "$DESTINO/escritorio.db" "$DESTINO" "$PROJETO" \
+		|| echo "  AVISO: nao foi possivel separar o backup por escritorio."
+fi
 
 echo "[$(date '+%F %T')] Backup concluido."

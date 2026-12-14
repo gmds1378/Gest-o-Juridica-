@@ -167,24 +167,31 @@ process.on('unhandledRejection', (motivo) => {
   console.error('[Erro] Promise rejeitada sem tratamento:', motivo);
 });
 
-app.listen(PORTA, '0.0.0.0', () => {
-  console.log(`\nSistema de Gestao Juridica rodando (${PRODUCAO ? 'producao' : 'desenvolvimento'}).`);
-  console.log(`- Porta local:  http://localhost:${PORTA}`);
-  console.log(`- Fuso horario: ${process.env.TZ}`);
-  if (acervo.USA_DRIVE) console.log(`- Acervo de documentos: ${acervo.ACERVO}\n`);
-  else console.log('- Acervo de documentos: disco local (rclone nao configurado)\n');
-  try { acervo.migrarLocais(db); } catch (erro) {
-    console.error('[Acervo] Falha ao enviar documentos locais ao Drive:', erro.message);
-  }
-});
+function escutar() {
+  app.listen(PORTA, '0.0.0.0', () => {
+    console.log(`\nSistema de Gestao Juridica rodando (${PRODUCAO ? 'producao' : 'desenvolvimento'}).`);
+    console.log(`- Porta local:  http://localhost:${PORTA}`);
+    console.log(`- Fuso horario: ${process.env.TZ}`);
+    if (acervo.USA_DRIVE) console.log(`- Acervo de documentos: ${acervo.ACERVO}\n`);
+    else console.log('- Acervo de documentos: disco local (rclone nao configurado)\n');
+    try { acervo.migrarLocais(db); } catch (erro) {
+      console.error('[Acervo] Falha ao enviar documentos locais ao Drive:', erro.message);
+    }
+  });
+}
 
 // Sincronizacao automatica de publicacoes (ex.: AASP Intimacoes). E um "no-op"
 // silencioso enquanto nenhuma chave estiver configurada em Configuracoes.
 const INTERVALO_SINCRONIZACAO_MS = 4 * 60 * 60 * 1000; // 4 horas
 
+function idsEscritorios() {
+  return db.prepare('SELECT id FROM escritorios ORDER BY id').all().map((linha) => linha.id);
+}
+
 async function executarSincronizacaoAutomatica() {
+  for (const escritorioId of idsEscritorios()) {
   try {
-    const resultado = await aaspIntimacoes.sincronizar();
+    const resultado = await aaspIntimacoes.sincronizar(30, escritorioId);
     if (resultado.ok && resultado.novas > 0) {
       console.log(`[Publicacoes] ${resultado.novas} publicacao(oes) nova(s) importada(s) automaticamente.`);
     }
@@ -194,17 +201,15 @@ async function executarSincronizacaoAutomatica() {
         'Os dados estao em dados/aasp-brutos/. Rode: npm run reimportar-aasp'
       );
     }
-    const resumidas = await resumoIA.resumirPendentes();
+    const resumidas = await resumoIA.resumirPendentes(escritorioId);
     if (resumidas > 0) {
       console.log(`[Publicacoes] ${resumidas} publicacao(oes) resumida(s) automaticamente.`);
     }
   } catch (erro) {
-    console.error('[Publicacoes] Falha na sincronizacao automatica:', erro.message);
+    console.error(`[Publicacoes] Falha na sincronizacao do escritorio ${escritorioId}:`, erro.message);
+  }
   }
 }
-
-setTimeout(executarSincronizacaoAutomatica, 30 * 1000); // primeira checagem logo apos subir
-setInterval(executarSincronizacaoAutomatica, INTERVALO_SINCRONIZACAO_MS);
 
 // Movimentações DataJud: ~1x/dia, em lote. Não dispara no boot (evita bater em
 // todos os processos no meio de um deploy). A primeira execução espera 1 hora.
@@ -212,19 +217,29 @@ const INTERVALO_MOVIMENTACOES_MS = Number(process.env.DATAJUD_INTERVALO_MS) || 2
 const ATRASO_PRIMEIRO_SYNC_MS = Number(process.env.DATAJUD_ATRASO_INICIAL_MS) || 60 * 60 * 1000;
 
 async function executarSincronizacaoMovimentacoes() {
+  for (const escritorioId of idsEscritorios()) {
   try {
-    const resultado = await movimentacoes.sincronizarPendentes();
+    const resultado = await movimentacoes.sincronizarPendentes({ escritorioId });
     if (!resultado.ok) {
-      if (resultado.erro && /não configurada/i.test(resultado.erro)) return;
-      console.warn('[datajud] sync_failed', resultado.erro);
-      return;
+      if (!(resultado.erro && /não configurada/i.test(resultado.erro))) {
+        console.warn('[datajud] sync_failed', { escritorioId, erro: resultado.erro });
+      }
+    } else {
+      const novos = (resultado.resultados || []).reduce((n, r) => n + (r.novos || 0), 0);
+      console.log('[datajud] sync_completed', { escritorioId, processados: resultado.processados, novos });
     }
-    const novos = (resultado.resultados || []).reduce((n, r) => n + (r.novos || 0), 0);
-    console.log('[datajud] sync_completed', { processados: resultado.processados, novos });
   } catch (erro) {
-    console.error('[datajud] sync_failed', erro.message);
+    console.error('[datajud] sync_failed', { escritorioId, erro: erro.message });
+  }
   }
 }
 
-setTimeout(executarSincronizacaoMovimentacoes, ATRASO_PRIMEIRO_SYNC_MS);
-setInterval(executarSincronizacaoMovimentacoes, INTERVALO_MOVIMENTACOES_MS);
+if (require.main === module) {
+  escutar();
+  setTimeout(executarSincronizacaoAutomatica, 30 * 1000);
+  setInterval(executarSincronizacaoAutomatica, INTERVALO_SINCRONIZACAO_MS);
+  setTimeout(executarSincronizacaoMovimentacoes, ATRASO_PRIMEIRO_SYNC_MS);
+  setInterval(executarSincronizacaoMovimentacoes, INTERVALO_MOVIMENTACOES_MS);
+}
+
+module.exports = app;

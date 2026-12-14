@@ -1,6 +1,7 @@
 process.env.TZ = process.env.TZ || 'America/Sao_Paulo';
 process.env.GESTAO_DB = require('path').join(require('os').tmpdir(), `gestao-teste-${process.pid}-${Date.now()}.db`);
 process.env.DATAJUD_API_KEY = 'chave-teste';
+process.env.DATAJUD_MAX_REQ_POR_MINUTO = '1000000';
 process.env.DATAJUD_MAX_TENTATIVAS = '3';
 process.env.DATAJUD_BACKOFF_MS = '1';
 
@@ -158,7 +159,7 @@ describe('sync de movimentações', () => {
         movimentos: [{ codigo: '1', nome: 'Distribuição', dataHora: '2020-01-01T00:00:00Z' }]
       })
     });
-    const alertas = movimentacoes.alertasNaoLidos().filter((a) => a.processo_id === id);
+    const alertas = movimentacoes.alertasNaoLidos(1).filter((a) => a.processo_id === id);
     assert.equal(alertas.length, 0);
     assert.equal(movimentacoes.listarDoProcesso(id)[0].historico_inicial, 1);
   });
@@ -180,7 +181,7 @@ describe('sync de movimentações', () => {
         ]
       })
     });
-    const alertas = movimentacoes.alertasNaoLidos().filter((a) => a.processo_id === id);
+    const alertas = movimentacoes.alertasNaoLidos(1).filter((a) => a.processo_id === id);
     assert.equal(alertas.length, 1);
     assert.equal(alertas[0].nome, 'Juntada de Petição');
   });

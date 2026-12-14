@@ -8,14 +8,20 @@
 const db = require('../db/conexao');
 
 const inserir = db.prepare(`
-  INSERT INTO auditoria (usuario_id, usuario_nome, acao, entidade, entidade_id, descricao, ip)
-  VALUES (?, ?, ?, ?, ?, ?, ?)
+  INSERT INTO auditoria (escritorio_id, usuario_id, usuario_nome, acao, entidade, entidade_id, descricao, ip)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 `);
 
 function registrar(req, { acao, entidade, entidadeId = null, descricao = '' }) {
   try {
     const usuario = (req.session && req.session.usuario) || null;
+    let escritorioId = usuario && usuario.escritorio_id;
+    if (!escritorioId && usuario && usuario.id) {
+      const row = db.prepare('SELECT escritorio_id FROM usuarios WHERE id = ?').get(usuario.id);
+      escritorioId = row && row.escritorio_id;
+    }
     inserir.run(
+      escritorioId || 1,
       usuario ? usuario.id : null,
       usuario ? usuario.nome : 'desconhecido',
       acao,

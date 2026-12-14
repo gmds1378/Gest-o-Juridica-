@@ -6,9 +6,10 @@ const fs = require('fs');
 const crypto = require('crypto');
 const express = require('express');
 const db = require('../db/conexao');
-const { uploadDocumento, caminhoAbsoluto } = require('../middleware/upload');
+const { uploadDocumento, caminhoAbsoluto, caminhoParaGravar } = require('../middleware/upload');
 const auditoria = require('../servicos/auditoria');
 const acervo = require('../servicos/acervoDocumentos');
+const escopo = require('../servicos/escopo');
 
 const router = express.Router();
 
@@ -24,14 +25,17 @@ const SELECT_DOCUMENTO = `
 
 const ATIVO = ' AND d.excluido_em IS NULL';
 
-function documentoAtivo(id) {
-  return db.prepare('SELECT * FROM documentos WHERE id = ? AND excluido_em IS NULL').get(id);
+function documentoAtivo(id, escritorioId) {
+  return db.prepare(
+    'SELECT * FROM documentos WHERE id = ? AND escritorio_id = ? AND excluido_em IS NULL'
+  ).get(id, escritorioId);
 }
 
 router.get('/', (req, res) => {
+  const escritorioId = escopo.id(req);
   const { q, processoId } = req.query;
-  let sql = SELECT_DOCUMENTO + ' WHERE d.excluido_em IS NULL';
-  const params = [];
+  let sql = SELECT_DOCUMENTO + ' WHERE d.excluido_em IS NULL AND d.escritorio_id = ?';
+  const params = [escritorioId];
   if (processoId) { sql += ' AND d.processo_id = ?'; params.push(processoId); }
   if (q) { sql += ' AND d.titulo LIKE ?'; params.push(`%${q}%`); }
   sql += ' ORDER BY d.atualizado_em DESC';
@@ -39,16 +43,17 @@ router.get('/', (req, res) => {
 });
 
 router.get('/:id', (req, res) => {
-  const documento = db.prepare(SELECT_DOCUMENTO + ' WHERE d.id = ?' + ATIVO).get(req.params.id);
+  const documento = db.prepare(SELECT_DOCUMENTO + ' WHERE d.id = ? AND d.escritorio_id = ?' + ATIVO)
+    .get(req.params.id, escopo.id(req));
   if (!documento) return res.status(404).json({ erro: 'Documento nao encontrado.' });
   res.json({ documento });
 });
 
 router.get('/:id/arquivo', (req, res) => {
-  const documento = documentoAtivo(req.params.id);
+  const documento = documentoAtivo(req.params.id, escopo.id(req));
   if (!documento || !documento.caminho_arquivo) return res.status(404).json({ erro: 'Arquivo nao encontrado.' });
   try {
-    const arquivo = acervo.materializar(documento.caminho_arquivo);
+    const arquivo = acervo.materializar(documento.caminho_arquivo, documento.escritorio_id);
     res.download(arquivo.caminho, documento.nome_arquivo, () => {
       if (arquivo.temporario) fs.unlink(arquivo.caminho, () => {});
     });
@@ -60,15 +65,15 @@ router.get('/:id/arquivo', (req, res) => {
   }
 });
 
-function clonarArquivoDeModelo(modeloId) {
-  const modelo = db.prepare('SELECT * FROM modelos WHERE id = ?').get(modeloId);
+function clonarArquivoDeModelo(modeloId, escritorioId) {
+  const modelo = db.prepare('SELECT * FROM modelos WHERE id = ? AND escritorio_id = ?').get(modeloId, escritorioId);
   if (!modelo || !modelo.caminho_arquivo) return null;
 
-  const origem = caminhoAbsoluto('modelos', modelo.caminho_arquivo);
+  const origem = caminhoAbsoluto('modelos', modelo.caminho_arquivo, escritorioId);
   if (!fs.existsSync(origem)) return null;
 
   const novoNome = crypto.randomUUID() + path.extname(modelo.caminho_arquivo);
-  const destino = caminhoAbsoluto('documentos', novoNome);
+  const destino = caminhoParaGravar('documentos', novoNome, escritorioId);
   fs.copyFileSync(origem, destino);
 
   return {
@@ -80,24 +85,27 @@ function clonarArquivoDeModelo(modeloId) {
 }
 
 router.post('/', uploadDocumento.single('arquivo'), (req, res) => {
+  const escritorioId = escopo.id(req);
   const { titulo, processo_id, cliente_id, link_drive, modelo_origem_id } = req.body || {};
   if (!titulo || !titulo.trim()) return res.status(400).json({ erro: 'Informe o titulo do documento.' });
+  escopo.exigirOpcional(db, 'processos', processo_id, escritorioId, 'Processo não encontrado.');
+  escopo.exigirOpcional(db, 'clientes', cliente_id, escritorioId, 'Cliente não encontrado.');
 
   let arquivo = req.file
     ? { nome_arquivo: req.file.originalname, caminho_arquivo: req.file.filename, tamanho_bytes: req.file.size, tipo_mime: req.file.mimetype }
     : null;
 
   if (!arquivo && modelo_origem_id) {
-    arquivo = clonarArquivoDeModelo(modelo_origem_id);
+    arquivo = clonarArquivoDeModelo(modelo_origem_id, escritorioId);
     if (!arquivo) return res.status(400).json({ erro: 'Nao foi possivel copiar o arquivo do modelo selecionado.' });
   }
 
   if (!arquivo) return res.status(400).json({ erro: 'Envie um arquivo ou selecione um modelo de origem.' });
 
   try {
-    acervo.persistir(caminhoAbsoluto('documentos', arquivo.caminho_arquivo), arquivo.caminho_arquivo);
+    acervo.persistir(caminhoAbsoluto('documentos', arquivo.caminho_arquivo, escritorioId), arquivo.caminho_arquivo, escritorioId);
   } catch (erro) {
-    fs.unlink(caminhoAbsoluto('documentos', arquivo.caminho_arquivo), () => {});
+    fs.unlink(caminhoAbsoluto('documentos', arquivo.caminho_arquivo, escritorioId), () => {});
     const status = erro.status || 503;
     return res.status(status).json({
       erro: status < 500 ? erro.message : 'Nao foi possivel gravar o arquivo no Drive. Tente de novo.'
@@ -105,10 +113,10 @@ router.post('/', uploadDocumento.single('arquivo'), (req, res) => {
   }
 
   const resultado = db.prepare(`
-    INSERT INTO documentos (titulo, nome_arquivo, caminho_arquivo, tamanho_bytes, tipo_mime,
+    INSERT INTO documentos (escritorio_id, titulo, nome_arquivo, caminho_arquivo, tamanho_bytes, tipo_mime,
       processo_id, cliente_id, modelo_origem_id, link_drive, criado_por)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(titulo.trim(), arquivo.nome_arquivo, arquivo.caminho_arquivo, arquivo.tamanho_bytes, arquivo.tipo_mime,
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(escritorioId, titulo.trim(), arquivo.nome_arquivo, arquivo.caminho_arquivo, arquivo.tamanho_bytes, arquivo.tipo_mime,
     processo_id || null, cliente_id || null, modelo_origem_id || null, link_drive || null, req.session.usuario.id);
 
   const documento = db.prepare(SELECT_DOCUMENTO + ' WHERE d.id = ?').get(resultado.lastInsertRowid);
@@ -117,37 +125,40 @@ router.post('/', uploadDocumento.single('arquivo'), (req, res) => {
 });
 
 router.put('/:id', uploadDocumento.single('arquivo'), (req, res) => {
-  const existente = documentoAtivo(req.params.id);
+  const escritorioId = escopo.id(req);
+  const existente = documentoAtivo(req.params.id, escritorioId);
   if (!existente) return res.status(404).json({ erro: 'Documento nao encontrado.' });
 
   const { titulo, processo_id, cliente_id, link_drive } = req.body || {};
   if (!titulo || !titulo.trim()) return res.status(400).json({ erro: 'Informe o titulo do documento.' });
+  escopo.exigirOpcional(db, 'processos', processo_id, escritorioId, 'Processo não encontrado.');
+  escopo.exigirOpcional(db, 'clientes', cliente_id, escritorioId, 'Cliente não encontrado.');
 
   if (req.file) {
     try {
-      acervo.persistir(caminhoAbsoluto('documentos', req.file.filename), req.file.filename);
+      acervo.persistir(caminhoAbsoluto('documentos', req.file.filename, escritorioId), req.file.filename, escritorioId);
     } catch (erro) {
-      fs.unlink(caminhoAbsoluto('documentos', req.file.filename), () => {});
+      fs.unlink(caminhoAbsoluto('documentos', req.file.filename, escritorioId), () => {});
       const status = erro.status || 503;
       return res.status(status).json({
         erro: status < 500 ? erro.message : 'Nao foi possivel gravar o arquivo no Drive. Tente de novo.'
       });
     }
-    try { acervo.paraLixeira(existente.caminho_arquivo); } catch (erro) {
+    try { acervo.paraLixeira(existente.caminho_arquivo, escritorioId); } catch (erro) {
       console.error('[Acervo] lixeira (substituicao):', erro.message);
     }
     db.prepare(`
       UPDATE documentos SET titulo = ?, nome_arquivo = ?, caminho_arquivo = ?, tamanho_bytes = ?, tipo_mime = ?,
         processo_id = ?, cliente_id = ?, link_drive = ?, atualizado_em = datetime('now', 'localtime')
-      WHERE id = ?
+      WHERE id = ? AND escritorio_id = ?
     `).run(titulo.trim(), req.file.originalname, req.file.filename, req.file.size, req.file.mimetype,
-      processo_id || null, cliente_id || null, link_drive || null, req.params.id);
+      processo_id || null, cliente_id || null, link_drive || null, req.params.id, escritorioId);
   } else {
     db.prepare(`
       UPDATE documentos SET titulo = ?, processo_id = ?, cliente_id = ?, link_drive = ?,
         atualizado_em = datetime('now', 'localtime')
-      WHERE id = ?
-    `).run(titulo.trim(), processo_id || null, cliente_id || null, link_drive || null, req.params.id);
+      WHERE id = ? AND escritorio_id = ?
+    `).run(titulo.trim(), processo_id || null, cliente_id || null, link_drive || null, req.params.id, escritorioId);
   }
 
   const documento = db.prepare(SELECT_DOCUMENTO + ' WHERE d.id = ?').get(req.params.id);
@@ -159,10 +170,11 @@ router.put('/:id', uploadDocumento.single('arquivo'), (req, res) => {
 });
 
 router.delete('/:id', (req, res) => {
-  const existente = documentoAtivo(req.params.id);
+  const escritorioId = escopo.id(req);
+  const existente = documentoAtivo(req.params.id, escritorioId);
   if (!existente) return res.status(404).json({ erro: 'Documento nao encontrado.' });
   try {
-    acervo.paraLixeira(existente.caminho_arquivo);
+    acervo.paraLixeira(existente.caminho_arquivo, escritorioId);
   } catch (erro) {
     const status = erro.status || 503;
     return res.status(status).json({
@@ -171,8 +183,8 @@ router.delete('/:id', (req, res) => {
   }
   db.prepare(`
     UPDATE documentos SET excluido_em = datetime('now', 'localtime'),
-      atualizado_em = datetime('now', 'localtime') WHERE id = ?
-  `).run(req.params.id);
+      atualizado_em = datetime('now', 'localtime') WHERE id = ? AND escritorio_id = ?
+  `).run(req.params.id, escritorioId);
   auditoria.registrar(req, { acao: 'excluiu', entidade: 'documentos', entidadeId: existente.id, descricao: `"${existente.titulo}" (${existente.nome_arquivo}) — lixeira 60 dias` });
   res.json({ ok: true });
 });

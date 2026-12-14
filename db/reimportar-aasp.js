@@ -6,17 +6,12 @@
 //   npm run reimportar-aasp
 //
 // E seguro rodar quantas vezes quiser: publicacoes ja importadas sao ignoradas.
+// JSON na raiz da pasta entra no escritorio 1 (copias antigas). Subpastas
+// numericas entram no escritorio do mesmo numero.
 
-const fs = require('fs');
-const path = require('path');
 const aasp = require('../servicos/aaspIntimacoes');
 
-if (!fs.existsSync(aasp.PASTA_BRUTOS)) {
-  console.log('Nenhuma copia crua encontrada - nada a reimportar.');
-  process.exit(0);
-}
-
-const arquivos = fs.readdirSync(aasp.PASTA_BRUTOS).filter((nome) => nome.endsWith('.json')).sort();
+const arquivos = aasp.listarArquivosBrutos();
 
 if (!arquivos.length) {
   console.log('Nenhuma copia crua encontrada - nada a reimportar.');
@@ -26,16 +21,20 @@ if (!arquivos.length) {
 let totalNovas = 0;
 let falhas = 0;
 
-for (const nome of arquivos) {
-  const caminho = path.join(aasp.PASTA_BRUTOS, nome);
+for (const item of arquivos) {
   try {
-    const { total, novas } = aasp.reimportarArquivo(caminho);
+    const { total, novas } = aasp.reimportarArquivo(item.caminho, item.escritorioId);
     totalNovas += novas;
-    console.log(`${nome}: ${total} publicacao(oes) no arquivo, ${novas} importada(s) agora.`);
+    console.log(`${item.caminho}: ${total} publicacao(oes) no arquivo, ${novas} importada(s) agora.`);
   } catch (erro) {
     falhas++;
-    console.error(`${nome}: FALHOU - ${erro.message}`);
+    console.error(`${item.caminho}: FALHOU - ${erro.message}`);
   }
 }
 
-console.log(`\nConcluido. ${totalNovas} publicacao(oes) nova(s) importada(s), ${falhas} arquivo(s) com falha.`);
+if (falhas) {
+  console.error(`${falhas} arquivo(s) falharam. ${totalNovas} publicacao(oes) nova(s) no total.`);
+  process.exit(1);
+}
+
+console.log(`Reimportacao concluida. ${totalNovas} publicacao(oes) nova(s).`);

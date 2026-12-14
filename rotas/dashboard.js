@@ -2,10 +2,12 @@
 const express = require('express');
 const db = require('../db/conexao');
 const movimentacoes = require('../servicos/movimentacoes');
+const escopo = require('../servicos/escopo');
 
 const router = express.Router();
 
 router.get('/', (req, res) => {
+  const escritorioId = escopo.id(req);
   const hoje = new Date();
   const daquiA7Dias = new Date(hoje);
   daquiA7Dias.setDate(daquiA7Dias.getDate() + 7);
@@ -18,24 +20,24 @@ router.get('/', (req, res) => {
     LEFT JOIN usuarios u ON u.id = pr.responsavel_id
     LEFT JOIN clientes c ON c.id = pr.cliente_id
     LEFT JOIN processos p ON p.id = pr.processo_id
-    WHERE pr.concluido = 0 AND pr.vencimento <= ?
+    WHERE pr.escritorio_id = ? AND pr.concluido = 0 AND pr.vencimento <= ?
     ORDER BY pr.vencimento ASC
-  `).all(fmt(daquiA7Dias));
+  `).all(escritorioId, fmt(daquiA7Dias));
 
   // Contador de prazos pendentes por usuario responsavel
   const prazosPorUsuario = db.prepare(`
     SELECT u.id, u.nome, u.cor, COUNT(pr.id) AS total
     FROM usuarios u
-    LEFT JOIN prazos pr ON pr.responsavel_id = u.id AND pr.concluido = 0
-    WHERE u.ativo = 1
+    LEFT JOIN prazos pr ON pr.responsavel_id = u.id AND pr.concluido = 0 AND pr.escritorio_id = ?
+    WHERE u.ativo = 1 AND u.escritorio_id = ?
     GROUP BY u.id
     ORDER BY u.nome
-  `).all();
+  `).all(escritorioId, escritorioId);
 
-  const totalDocumentos = db.prepare('SELECT COUNT(*) AS total FROM documentos WHERE excluido_em IS NULL').get().total;
-  const totalModelos = db.prepare('SELECT COUNT(*) AS total FROM modelos').get().total;
-  const totalProcessosAtivos = db.prepare("SELECT COUNT(*) AS total FROM processos WHERE status = 'ativo'").get().total;
-  const totalClientes = db.prepare('SELECT COUNT(*) AS total FROM clientes').get().total;
+  const totalDocumentos = db.prepare('SELECT COUNT(*) AS total FROM documentos WHERE escritorio_id = ? AND excluido_em IS NULL').get(escritorioId).total;
+  const totalModelos = db.prepare('SELECT COUNT(*) AS total FROM modelos WHERE escritorio_id = ?').get(escritorioId).total;
+  const totalProcessosAtivos = db.prepare("SELECT COUNT(*) AS total FROM processos WHERE escritorio_id = ? AND status = 'ativo'").get(escritorioId).total;
+  const totalClientes = db.prepare('SELECT COUNT(*) AS total FROM clientes WHERE escritorio_id = ?').get(escritorioId).total;
 
   res.json({
     hoje: fmt(hoje),
@@ -47,6 +49,7 @@ router.get('/', (req, res) => {
 
 // GET /api/dashboard/alertas - usado pelo sino no topo (prazos que vencem em ate 3 dias)
 router.get('/alertas', (req, res) => {
+  const escritorioId = escopo.id(req);
   const hoje = new Date();
   const daquiA3Dias = new Date(hoje);
   daquiA3Dias.setDate(daquiA3Dias.getDate() + 3);
@@ -55,13 +58,13 @@ router.get('/alertas', (req, res) => {
   const prazos = db.prepare(`
     SELECT pr.id, pr.titulo, pr.vencimento, pr.responsavel_id, u.nome AS responsavel_nome
     FROM prazos pr LEFT JOIN usuarios u ON u.id = pr.responsavel_id
-    WHERE pr.concluido = 0 AND pr.vencimento <= ?
+    WHERE pr.escritorio_id = ? AND pr.concluido = 0 AND pr.vencimento <= ?
     ORDER BY pr.vencimento ASC
-  `).all(fmt(daquiA3Dias));
+  `).all(escritorioId, fmt(daquiA3Dias));
 
   const alertas = [
     ...prazos.map((p) => ({ tipo: 'prazo', ...p })),
-    ...movimentacoes.alertasNaoLidos().map((m) => ({
+    ...movimentacoes.alertasNaoLidos(escritorioId).map((m) => ({
       tipo: 'movimentacao',
       id: m.id,
       titulo: m.nome || 'Nova movimentação',

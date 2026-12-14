@@ -2,6 +2,7 @@
 // Intimacoes da AASP - visivel/editavel apenas pelo administrador.
 const express = require('express');
 const { exigirAdmin } = require('../middleware/autenticacao');
+const escopo = require('../servicos/escopo');
 const aasp = require('../servicos/aaspIntimacoes');
 const groq = require('../servicos/resumoIA');
 const datajud = require('../servicos/datajudProvedor');
@@ -17,7 +18,7 @@ function mascarar(chave) {
 
 // GET /api/configuracoes/aasp
 router.get('/aasp', exigirAdmin, (req, res) => {
-  const chave = aasp.obterChave();
+  const chave = aasp.obterChave(escopo.id(req));
   res.json({ configurada: !!chave, chaveMascarada: mascarar(chave) });
 });
 
@@ -25,14 +26,14 @@ router.get('/aasp', exigirAdmin, (req, res) => {
 router.put('/aasp', exigirAdmin, (req, res) => {
   const { chave } = req.body || {};
   if (!chave || !chave.trim()) return res.status(400).json({ erro: 'Informe a chave da API.' });
-  aasp.definirChave(chave.trim());
+  aasp.definirChave(chave.trim(), escopo.id(req));
   auditoria.registrar(req, { acao: 'alterou', entidade: 'configuracoes', entidadeId: 'aasp_chave', descricao: 'Definiu a chave da API da AASP' });
   res.json({ ok: true, chaveMascarada: mascarar(chave.trim()) });
 });
 
 // POST /api/configuracoes/aasp/testar - valida a chave sem consumir publicacoes
 router.post('/aasp/testar', exigirAdmin, async (req, res) => {
-  const chave = req.body && req.body.chave ? req.body.chave.trim() : aasp.obterChave();
+  const chave = req.body && req.body.chave ? req.body.chave.trim() : aasp.obterChave(escopo.id(req));
   if (!chave) return res.status(400).json({ erro: 'Informe a chave da API.' });
   try {
     const resultado = await aasp.testarConexao(chave);
@@ -44,14 +45,14 @@ router.post('/aasp/testar', exigirAdmin, async (req, res) => {
 
 // DELETE /api/configuracoes/aasp - remove a chave (desativa a integracao)
 router.delete('/aasp', exigirAdmin, (req, res) => {
-  aasp.definirChave('');
+  aasp.definirChave('', escopo.id(req));
   auditoria.registrar(req, { acao: 'excluiu', entidade: 'configuracoes', entidadeId: 'aasp_chave', descricao: 'Removeu a chave da API da AASP (busca automática desativada)' });
   res.json({ ok: true });
 });
 
 // GET /api/configuracoes/groq
 router.get('/groq', exigirAdmin, (req, res) => {
-  const chave = groq.obterChave();
+  const chave = groq.obterChave(escopo.id(req));
   res.json({ configurada: !!chave, chaveMascarada: mascarar(chave) });
 });
 
@@ -59,14 +60,14 @@ router.get('/groq', exigirAdmin, (req, res) => {
 router.put('/groq', exigirAdmin, (req, res) => {
   const { chave } = req.body || {};
   if (!chave || !chave.trim()) return res.status(400).json({ erro: 'Informe a chave da API.' });
-  groq.definirChave(chave.trim());
+  groq.definirChave(chave.trim(), escopo.id(req));
   auditoria.registrar(req, { acao: 'alterou', entidade: 'configuracoes', entidadeId: 'groq_chave', descricao: 'Definiu a chave da API da Groq (resumo com IA)' });
   res.json({ ok: true, chaveMascarada: mascarar(chave.trim()) });
 });
 
 // POST /api/configuracoes/groq/testar - chamada minima so pra validar a chave
 router.post('/groq/testar', exigirAdmin, async (req, res) => {
-  const chave = req.body && req.body.chave ? req.body.chave.trim() : groq.obterChave();
+  const chave = req.body && req.body.chave ? req.body.chave.trim() : groq.obterChave(escopo.id(req));
   if (!chave) return res.status(400).json({ erro: 'Informe a chave da API.' });
   try {
     const resultado = await groq.testarConexao(chave);
@@ -78,26 +79,26 @@ router.post('/groq/testar', exigirAdmin, async (req, res) => {
 
 // DELETE /api/configuracoes/groq - remove a chave (desativa o resumo automatico)
 router.delete('/groq', exigirAdmin, (req, res) => {
-  groq.definirChave('');
+  groq.definirChave('', escopo.id(req));
   auditoria.registrar(req, { acao: 'excluiu', entidade: 'configuracoes', entidadeId: 'groq_chave', descricao: 'Removeu a chave da API da Groq (resumo com IA desativado)' });
   res.json({ ok: true });
 });
 
 router.get('/datajud', exigirAdmin, (req, res) => {
-  const chave = datajud.obterChave();
+  const chave = datajud.obterChave(escopo.id(req));
   res.json({ configurada: !!chave, chaveMascarada: mascarar(chave) });
 });
 
 router.put('/datajud', exigirAdmin, (req, res) => {
   const { chave } = req.body || {};
   if (!chave || !chave.trim()) return res.status(400).json({ erro: 'Informe a chave da API.' });
-  datajud.definirChave(chave.trim());
+  datajud.definirChave(chave.trim(), escopo.id(req));
   auditoria.registrar(req, { acao: 'alterou', entidade: 'configuracoes', entidadeId: 'datajud_chave', descricao: 'Definiu a chave da API DataJud' });
   res.json({ ok: true, chaveMascarada: mascarar(chave.trim()) });
 });
 
 router.post('/datajud/testar', exigirAdmin, async (req, res) => {
-  const chave = req.body && req.body.chave ? req.body.chave.trim() : datajud.obterChave();
+  const chave = req.body && req.body.chave ? req.body.chave.trim() : datajud.obterChave(escopo.id(req));
   if (!chave) return res.status(400).json({ erro: 'Informe a chave da API.' });
   try {
     const resultado = await datajud.testarConexao(chave);
@@ -108,7 +109,7 @@ router.post('/datajud/testar', exigirAdmin, async (req, res) => {
 });
 
 router.delete('/datajud', exigirAdmin, (req, res) => {
-  datajud.definirChave('');
+  datajud.definirChave('', escopo.id(req));
   auditoria.registrar(req, { acao: 'excluiu', entidade: 'configuracoes', entidadeId: 'datajud_chave', descricao: 'Removeu a chave da API DataJud (acompanhamento automático desativado)' });
   res.json({ ok: true });
 });

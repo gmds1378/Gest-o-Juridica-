@@ -8,6 +8,7 @@ const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
 const multer = require('multer');
+const pastas = require('../servicos/pastasArquivo');
 
 const TAMANHO_MAXIMO_MB = 30;
 
@@ -24,13 +25,18 @@ const EXTENSOES_PERMITIDAS = [
 ];
 
 function criarUpload(subpasta) {
-  const pasta = path.join(__dirname, '..', 'uploads', subpasta);
-  if (!fs.existsSync(pasta)) {
-    fs.mkdirSync(pasta, { recursive: true });
-  }
-
   const storage = multer.diskStorage({
-    destination: (req, file, cb) => cb(null, pasta),
+    destination: (req, file, cb) => {
+      const escritorioId = req.session && req.session.usuario && req.session.usuario.escritorio_id;
+      if (!escritorioId) {
+        const erro = new Error('Sessão sem escritório.');
+        erro.status = 401;
+        return cb(erro);
+      }
+      const pasta = pastas.pastaDoEscritorio(escritorioId, subpasta);
+      fs.mkdirSync(pasta, { recursive: true });
+      cb(null, pasta);
+    },
     filename: (req, file, cb) => {
       const extensao = path.extname(file.originalname).toLowerCase();
       cb(null, crypto.randomUUID() + extensao);
@@ -56,21 +62,13 @@ function criarUpload(subpasta) {
 const uploadModelo = criarUpload('modelos');
 const uploadDocumento = criarUpload('documentos');
 
-function caminhoAbsoluto(subpasta, nomeArquivo) {
-  return path.join(__dirname, '..', 'uploads', subpasta, nomeArquivo);
-}
-
-function removerArquivo(subpasta, nomeArquivo) {
-  if (!nomeArquivo) return;
-  const caminho = caminhoAbsoluto(subpasta, nomeArquivo);
-  fs.unlink(caminho, () => {}); // silencioso: se ja nao existir, tudo bem
-}
-
 module.exports = {
   uploadModelo,
   uploadDocumento,
-  caminhoAbsoluto,
-  removerArquivo,
+  caminhoAbsoluto: pastas.caminhoAbsoluto,
+  caminhoParaGravar: pastas.caminhoParaGravar,
+  pastaDoEscritorio: pastas.pastaDoEscritorio,
+  removerArquivo: pastas.removerArquivo,
   TAMANHO_MAXIMO_MB,
   EXTENSOES_PERMITIDAS
 };

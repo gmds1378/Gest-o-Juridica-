@@ -35,8 +35,8 @@ if (existente) {
 } else {
   const senha = gerarSenha();
   db.prepare(`
-    INSERT INTO usuarios (nome, login, email, senha_hash, perfil, cor, senha_provisoria)
-    VALUES (?, ?, ?, ?, 'admin', '#334155', 1)
+    INSERT INTO usuarios (escritorio_id, nome, login, email, senha_hash, perfil, cor, senha_provisoria)
+    VALUES (1, ?, ?, ?, ?, 'admin', '#334155', 1)
   `).run(NOME_ADMIN, LOGIN_ADMIN, EMAIL_ADMIN, bcrypt.hashSync(senha, 10));
 
   console.log('\n' + '='.repeat(58));
@@ -51,8 +51,10 @@ if (existente) {
 }
 
 // Categorias de modelo padrao, para o escritorio ja comecar com algo organizado.
-const categoriaExiste = db.prepare('SELECT id FROM categorias_modelos WHERE nome = ?');
-const inserirCategoria = db.prepare('INSERT INTO categorias_modelos (nome) VALUES (?)');
+// Categorias e feriados deste seed sao do escritorio 1 (o que ja usava o sistema).
+// Um escritorio novo nao herda o feriado municipal de Veranopolis.
+const categoriaExiste = db.prepare('SELECT id FROM categorias_modelos WHERE nome = ? AND escritorio_id = 1');
+const inserirCategoria = db.prepare('INSERT INTO categorias_modelos (escritorio_id, nome) VALUES (1, ?)');
 for (const nome of ['Procurações', 'Petição Inicial', 'Contestação', 'Recursos', 'Contratos', 'Outros']) {
   if (!categoriaExiste.get(nome)) inserirCategoria.run(nome);
 }
@@ -93,8 +95,8 @@ const FERIADOS_INICIAIS = [
   ['2027-12-25', 'Natal', 'nacional']
 ];
 
-const feriadoExiste = db.prepare('SELECT id FROM feriados WHERE data = ?');
-const inserirFeriado = db.prepare('INSERT INTO feriados (data, descricao, abrangencia) VALUES (?, ?, ?)');
+const feriadoExiste = db.prepare('SELECT id FROM feriados WHERE data = ? AND escritorio_id = 1');
+const inserirFeriado = db.prepare('INSERT INTO feriados (escritorio_id, data, descricao, abrangencia) VALUES (1, ?, ?, ?)');
 let feriadosNovos = 0;
 for (const [data, descricao, abrangencia] of FERIADOS_INICIAIS) {
   if (feriadoExiste.get(data)) continue;

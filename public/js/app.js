@@ -157,6 +157,10 @@ const Modal = {
 // ---------------------------------------------------------------------
 function atualizarCartaoUsuario() {
   document.getElementById('nome-usuario').textContent = Estado.usuario.nome;
+  const nomeEscritorio = document.getElementById('nome-escritorio');
+  if (nomeEscritorio && Estado.usuario.escritorio_nome) {
+    nomeEscritorio.textContent = Estado.usuario.escritorio_nome;
+  }
   document.getElementById('perfil-usuario').textContent = Estado.usuario.perfil === 'admin' ? 'Administrador(a)' : 'Usuária(o)';
   const avatar = document.getElementById('avatar-usuario');
   avatar.textContent = Estado.usuario.nome.charAt(0).toUpperCase();

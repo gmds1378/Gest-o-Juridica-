@@ -23,18 +23,20 @@ const BASE_URL = 'https://intimacaoapi.aasp.org.br/api';
 const TEMPO_LIMITE_MS = 60 * 1000;
 const PASTA_BRUTOS = path.join(__dirname, '..', 'dados', 'aasp-brutos');
 
-let sincronizacaoEmAndamento = false;
+const sincronizacaoEmAndamento = new Set();
 
-function obterChave() {
-  const linha = db.prepare("SELECT valor FROM configuracoes WHERE chave = 'aasp_chave'").get();
+function obterChave(escritorioId) {
+  const linha = db.prepare(
+    "SELECT valor FROM configuracoes WHERE chave = 'aasp_chave' AND escritorio_id = ?"
+  ).get(escritorioId);
   return linha ? linha.valor : '';
 }
 
-function definirChave(chave) {
+function definirChave(chave, escritorioId) {
   db.prepare(`
-    INSERT INTO configuracoes (chave, valor) VALUES ('aasp_chave', ?)
-    ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor
-  `).run(chave || '');
+    INSERT INTO configuracoes (escritorio_id, chave, valor) VALUES (?, 'aasp_chave', ?)
+    ON CONFLICT(escritorio_id, chave) DO UPDATE SET valor = excluded.valor
+  `).run(escritorioId, chave || '');
 }
 
 function formatarDataISO(dataComHora) {
@@ -83,38 +85,46 @@ async function diasComPendencias(chave, qtdeDias) {
 
 // Guarda a resposta crua antes de qualquer interpretacao. E a unica copia que
 // sobra caso a gravacao no banco falhe, ja que a AASP nao devolve o mesmo item duas vezes.
-function salvarCopiaBruta(dataISO, corpo) {
-  fs.mkdirSync(PASTA_BRUTOS, { recursive: true });
+function pastaBrutos(escritorioId) {
+  return path.join(PASTA_BRUTOS, String(escritorioId));
+}
+
+function salvarCopiaBruta(dataISO, corpo, escritorioId) {
+  const pasta = pastaBrutos(escritorioId);
+  fs.mkdirSync(pasta, { recursive: true });
   const carimbo = new Date().toISOString().replace(/[:.]/g, '-');
-  const caminho = path.join(PASTA_BRUTOS, `${dataISO}_${carimbo}.json`);
+  const caminho = path.join(pasta, `${dataISO}_${carimbo}.json`);
   fs.writeFileSync(caminho, corpo, 'utf8');
   return caminho;
 }
 
 // Busca as intimacoes de uma data especifica, marcando-as como baixadas do lado da AASP
 // (diferencial=true). A partir daqui nao ha volta: por isso a copia crua vem primeiro.
-async function buscarIntimacoesDoDia(chave, dataISO) {
+async function buscarIntimacoesDoDia(chave, dataISO, escritorioId) {
   const descricao = `buscar publicacoes de ${dataISO}`;
   const url = `${BASE_URL}/Associado/intimacao/json?chave=${encodeURIComponent(chave)}&data=${dataISO}&diferencial=true`;
   const retorno = await requisitar(url, descricao);
 
-  const arquivoBruto = salvarCopiaBruta(dataISO, retorno.corpo);
+  const arquivoBruto = salvarCopiaBruta(dataISO, retorno.corpo, escritorioId);
   const dados = interpretar(retorno, descricao);
   return { intimacoes: dados.intimacoes || [], arquivoBruto };
 }
 
 const inserirPublicacao = db.prepare(`
   INSERT OR IGNORE INTO publicacoes
-    (origem, codigo_externo, numero_processo, titulo, texto, jornal, data_disponibilizacao, processo_id)
-  VALUES ('aasp', ?, ?, ?, ?, ?, ?, ?)
+    (escritorio_id, origem, codigo_externo, numero_processo, titulo, texto, jornal, data_disponibilizacao, processo_id)
+  VALUES (?, 'aasp', ?, ?, ?, ?, ?, ?, ?)
 `);
-const encontrarProcessoPorNumero = db.prepare('SELECT id FROM processos WHERE numero_cnj = ?');
+const encontrarProcessoPorNumero = db.prepare(
+  'SELECT id FROM processos WHERE numero_cnj = ? AND escritorio_id = ?'
+);
 
-function salvarIntimacao(item) {
+function salvarIntimacao(item, escritorioId) {
   const numeroProcesso = item.numeroUnicoProcesso || null;
-  const processo = numeroProcesso ? encontrarProcessoPorNumero.get(numeroProcesso) : null;
+  const processo = numeroProcesso ? encontrarProcessoPorNumero.get(numeroProcesso, escritorioId) : null;
 
   const resultado = inserirPublicacao.run(
+    escritorioId,
     String(item.codigoRelacionamento),
     numeroProcesso,
     item.titulo || 'Publicação',
@@ -129,12 +139,12 @@ function salvarIntimacao(item) {
 // Grava as publicacoes de um dia em uma unica transacao. Se qualquer item falhar,
 // desfaz o dia inteiro em vez de deixar metade gravada: a copia crua ja esta em
 // disco e permite reimportar o dia completo depois.
-function gravarLote(intimacoes) {
+function gravarLote(intimacoes, escritorioId) {
   db.exec('BEGIN IMMEDIATE');
   try {
     let novas = 0;
     for (const item of intimacoes) {
-      if (salvarIntimacao(item)) novas++;
+      if (salvarIntimacao(item, escritorioId)) novas++;
     }
     db.exec('COMMIT');
     return novas;
@@ -145,19 +155,18 @@ function gravarLote(intimacoes) {
 }
 
 // Ponto de entrada: busca tudo que estiver pendente nos ultimos `qtdeDias` dias.
-async function sincronizar(qtdeDias = 30) {
-  const chave = obterChave();
+async function sincronizar(qtdeDias = 30, escritorioId = 1) {
+  const chave = obterChave(escritorioId);
   if (!chave) {
     return { ok: false, erro: 'Chave da API da AASP não configurada.' };
   }
 
-  // O ciclo automatico de 4h e o botao "Buscar agora" podem coincidir. Como cada
-  // chamada consome publicacoes de forma irreversivel, duas ao mesmo tempo sao
-  // um risco real de perda - a segunda espera a proxima oportunidade.
-  if (sincronizacaoEmAndamento) {
+  // A trava e por escritorio: a fila da AASP daquela chave nao pode ser
+  // baixada duas vezes, e outro escritorio nao espera esta busca.
+  if (sincronizacaoEmAndamento.has(escritorioId)) {
     return { ok: false, erro: 'Já existe uma busca de publicações em andamento. Aguarde ela terminar.' };
   }
-  sincronizacaoEmAndamento = true;
+  sincronizacaoEmAndamento.add(escritorioId);
 
   try {
     const dias = await diasComPendencias(chave, qtdeDias);
@@ -166,10 +175,10 @@ async function sincronizar(qtdeDias = 30) {
     const diasComFalha = [];
 
     for (const dia of dias) {
-      const { intimacoes, arquivoBruto } = await buscarIntimacoesDoDia(chave, dia);
+      const { intimacoes, arquivoBruto } = await buscarIntimacoesDoDia(chave, dia, escritorioId);
       totalEncontradas += intimacoes.length;
       try {
-        novas += gravarLote(intimacoes);
+        novas += gravarLote(intimacoes, escritorioId);
       } catch (erro) {
         diasComFalha.push({ dia, arquivoBruto });
         console.error(
@@ -181,16 +190,37 @@ async function sincronizar(qtdeDias = 30) {
 
     return { ok: true, diasVerificados: dias.length, totalEncontradas, novas, diasComFalha };
   } finally {
-    sincronizacaoEmAndamento = false;
+    sincronizacaoEmAndamento.delete(escritorioId);
   }
 }
 
 // Reimporta um arquivo de resposta crua (usado na recuperacao de uma gravacao
 // que falhou). Idempotente: o UNIQUE em codigo_externo ignora o que ja existe.
-function reimportarArquivo(caminho) {
+function reimportarArquivo(caminho, escritorioId = 1) {
   const dados = JSON.parse(fs.readFileSync(caminho, 'utf8'));
   const intimacoes = dados.intimacoes || [];
-  return { total: intimacoes.length, novas: gravarLote(intimacoes) };
+  return { total: intimacoes.length, novas: gravarLote(intimacoes, escritorioId) };
+}
+
+function listarArquivosBrutos() {
+  if (!fs.existsSync(PASTA_BRUTOS)) return [];
+  const saida = [];
+  for (const nome of fs.readdirSync(PASTA_BRUTOS)) {
+    const caminho = path.join(PASTA_BRUTOS, nome);
+    if (nome.endsWith('.json') && fs.statSync(caminho).isFile()) {
+      saida.push({ caminho, escritorioId: 1 });
+      continue;
+    }
+    if (!fs.statSync(caminho).isDirectory()) continue;
+    const escritorioId = Number(nome);
+    if (!escritorioId) continue;
+    for (const arquivo of fs.readdirSync(caminho)) {
+      if (!arquivo.endsWith('.json')) continue;
+      saida.push({ caminho: path.join(caminho, arquivo), escritorioId });
+    }
+  }
+  saida.sort((a, b) => a.caminho.localeCompare(b.caminho));
+  return saida;
 }
 
 // Testa a chave sem marcar nada como baixado na AASP (usa o resumo, que e so leitura).
@@ -205,5 +235,6 @@ module.exports = {
   sincronizar,
   testarConexao,
   reimportarArquivo,
+  listarArquivosBrutos,
   PASTA_BRUTOS
 };

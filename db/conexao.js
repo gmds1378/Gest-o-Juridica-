@@ -79,7 +79,9 @@ adicionarColunaSeNaoExistir('usuarios', 'google_sub', 'google_sub TEXT');
 adicionarColunaSeNaoExistir('usuarios', 'senha_provisoria', 'senha_provisoria INTEGER NOT NULL DEFAULT 0');
 
 adicionarColunaSeNaoExistir('documentos', 'excluido_em', 'excluido_em TEXT');
-db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_usuarios_email ON usuarios(email) WHERE email IS NOT NULL');
-db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_usuarios_google_sub ON usuarios(google_sub) WHERE google_sub IS NOT NULL');
+
+// Escritorio 1 recebe o que ja existia. Indices globais de e-mail saem daqui:
+// a unicidade passa a ser por escritorio, em db/migrarEscritorio.js.
+require('./migrarEscritorio')(db);
 
 module.exports = db;

@@ -20,17 +20,34 @@ const CONFIG = {
 
 const ORIGEM = 'datajud';
 
-function obterChave() {
-  const linha = db.prepare("SELECT valor FROM configuracoes WHERE chave = 'datajud_chave'").get();
+const proximoPedidoPorChave = new Map();
+
+function obterChave(escritorioId) {
+  const id = escritorioId || 1;
+  const linha = db.prepare(
+    "SELECT valor FROM configuracoes WHERE chave = 'datajud_chave' AND escritorio_id = ?"
+  ).get(id);
   if (linha && linha.valor) return linha.valor;
-  return process.env.DATAJUD_API_KEY || '';
+  // A variavel de ambiente continua so para o escritorio que ja existia,
+  // quando a chave ainda nao foi gravada no banco.
+  if (Number(id) === 1) return process.env.DATAJUD_API_KEY || '';
+  return '';
 }
 
-function definirChave(chave) {
+function definirChave(chave, escritorioId) {
   db.prepare(`
-    INSERT INTO configuracoes (chave, valor) VALUES ('datajud_chave', ?)
-    ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor
-  `).run(chave || '');
+    INSERT INTO configuracoes (escritorio_id, chave, valor) VALUES (?, 'datajud_chave', ?)
+    ON CONFLICT(escritorio_id, chave) DO UPDATE SET valor = excluded.valor
+  `).run(escritorioId || 1, chave || '');
+}
+
+function reservarVaga(chave) {
+  const agora = Date.now();
+  const minimo = intervaloMinimoMs();
+  const livreEm = proximoPedidoPorChave.get(chave) || 0;
+  const inicio = Math.max(agora, livreEm);
+  proximoPedidoPorChave.set(chave, inicio + minimo);
+  return inicio - agora;
 }
 
 function intervaloMinimoMs() {
@@ -96,8 +113,8 @@ function esperar(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function requisitar(url, corpo, fetchImpl) {
-  const chave = obterChave();
+async function requisitar(url, corpo, fetchImpl, escritorioId) {
+  const chave = obterChave(escritorioId);
   if (!chave) {
     throw erroTipado('sem_chave', 'Chave da API DataJud não configurada (DATAJUD_API_KEY).');
   }
@@ -106,6 +123,10 @@ async function requisitar(url, corpo, fetchImpl) {
   let ultimoErro;
 
   for (let tentativa = 1; tentativa <= CONFIG.maxTentativas; tentativa++) {
+    if (!fetchImpl) {
+      const esperaVaga = reservarVaga(chave);
+      if (esperaVaga > 0) await esperar(esperaVaga);
+    }
     let resposta;
     try {
       resposta = await fetchFn(url, {
@@ -179,7 +200,7 @@ async function consultarProcesso({ numeroCnj, aliasTribunal, url }, opcoes = {})
       'numeroProcesso', 'tribunal', 'grau', 'classe', 'orgaoJulgador',
       'dataHoraUltimaAtualizacao', 'movimentos'
     ]
-  }, opcoes.fetchImpl);
+  }, opcoes.fetchImpl, opcoes.escritorioId);
 
   const interpretado = interpretarBusca(json);
   if (!interpretado.encontrado) {
