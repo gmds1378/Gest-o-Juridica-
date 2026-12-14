@@ -19,9 +19,12 @@ document.getElementById('form-login').addEventListener('submit', async (evento) 
 
   const login = document.getElementById('campo-login').value.trim();
   const senha = document.getElementById('campo-senha').value;
+  const escritorioInformado = document.getElementById('campo-escritorio').value.trim();
+  const corpo = { login, senha };
+  if (escritorioInformado) corpo.escritorio_id = Number(escritorioInformado);
 
   try {
-    await api.post('/api/auth/login', { login, senha });
+    await api.post('/api/auth/login', corpo);
     window.location.href = '/index.html';
   } catch (erro) {
     mostrarErro(erro.message || 'Não foi possível entrar.');
@@ -29,7 +32,11 @@ document.getElementById('form-login').addEventListener('submit', async (evento) 
 });
 
 document.getElementById('botao-google').addEventListener('click', () => {
-  window.location.href = '/api/auth/google';
+  const escritorioInformado = document.getElementById('campo-escritorio').value.trim();
+  const destino = escritorioInformado
+    ? '/api/auth/google?escritorio_id=' + encodeURIComponent(escritorioInformado)
+    : '/api/auth/google';
+  window.location.href = destino;
 });
 
 api.get('/api/auth/config')

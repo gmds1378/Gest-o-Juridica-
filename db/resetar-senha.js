@@ -15,13 +15,29 @@ const login = (process.argv[2] || '').trim();
 if (!login) {
   console.error('Uso: npm run resetar-senha -- <login>');
   console.error('\nUsuarios cadastrados:');
-  for (const u of db.prepare('SELECT login, nome, perfil, ativo FROM usuarios ORDER BY nome').all()) {
-    console.error(`  ${u.login.padEnd(16)} ${u.nome} (${u.perfil}${u.ativo ? '' : ', inativo'})`);
+  for (const u of db.prepare(
+    'SELECT login, nome, perfil, ativo, escritorio_id FROM usuarios ORDER BY escritorio_id, nome'
+  ).all()) {
+    console.error(`  escritório ${String(u.escritorio_id).padEnd(4)} ${u.login.padEnd(16)} ${u.nome} (${u.perfil}${u.ativo ? '' : ', inativo'})`);
   }
   process.exit(1);
 }
 
-const usuario = db.prepare('SELECT * FROM usuarios WHERE login = ?').get(login);
+const escritorioArg = (process.argv[3] || '').trim();
+let sql = 'SELECT * FROM usuarios WHERE login = ?';
+const params = [login];
+if (escritorioArg) {
+  sql += ' AND escritorio_id = ?';
+  params.push(Number(escritorioArg));
+}
+const encontrados = db.prepare(sql).all(...params);
+if (encontrados.length > 1) {
+  console.error(`Há mais de um usuário "${login}". Informe o escritório:`);
+  console.error('Uso: npm run resetar-senha -- <login> <escritorio>');
+  for (const u of encontrados) console.error(`  escritório ${u.escritorio_id} — ${u.nome}`);
+  process.exit(1);
+}
+const usuario = encontrados[0];
 if (!usuario) {
   console.error(`Usuario "${login}" nao encontrado.`);
   process.exit(1);
@@ -44,9 +60,9 @@ for (const sessao of db.prepare('SELECT sid, dados FROM sessoes').all()) {
 }
 
 db.prepare(`
-  INSERT INTO auditoria (usuario_id, usuario_nome, acao, entidade, entidade_id, descricao)
-  VALUES (?, ?, 'alterou', 'usuarios', ?, ?)
-`).run(usuario.id, usuario.nome, String(usuario.id), 'Senha resetada pela linha de comando do servidor');
+  INSERT INTO auditoria (escritorio_id, usuario_id, usuario_nome, acao, entidade, entidade_id, descricao)
+  VALUES (?, ?, ?, 'alterou', 'usuarios', ?, ?)
+`).run(usuario.escritorio_id, usuario.id, usuario.nome, String(usuario.id), 'Senha resetada pela linha de comando do servidor');
 
 console.log('\n' + '='.repeat(58));
 console.log(`  Senha de "${usuario.nome}" (${login}) redefinida`);

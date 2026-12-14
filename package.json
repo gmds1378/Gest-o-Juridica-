@@ -6,6 +6,7 @@
   "scripts": {
     "start": "node server.js",
     "seed": "node db/seed.js",
+    "novo-escritorio": "node db/novo-escritorio.js",
     "reimportar-aasp": "node db/reimportar-aasp.js",
     "resetar-senha": "node db/resetar-senha.js",
     "backup": "bash implantacao/backup.sh",

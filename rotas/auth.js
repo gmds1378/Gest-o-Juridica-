@@ -61,7 +61,10 @@ router.post('/login', limitadorLogin, (req, res) => {
   const validos = encontrados.filter((u) => bcrypt.compareSync(senha, u.senha_hash));
   if (validos.length !== 1) {
     if (encontrados.length > 1) {
-      return res.status(409).json({ erro: 'Há mais de uma conta com esse login. Informe o escritório.' });
+      return res.status(409).json({
+        erro: 'Há mais de uma conta com esse login. Informe o escritório.',
+        precisaEscritorio: true
+      });
     }
     return res.status(401).json({ erro: 'Login ou senha invalidos.' });
   }
@@ -172,6 +175,18 @@ const GOOGLE_AUTORIZACAO = 'https://accounts.google.com/o/oauth2/v2/auth';
 const GOOGLE_TOKEN = 'https://oauth2.googleapis.com/token';
 const EMISSORES_VALIDOS = ['accounts.google.com', 'https://accounts.google.com'];
 
+// O e-mail autoriza a conta daquele escritório. Sem o número, um e-mail
+// repetido em dois escritórios não escolhe sozinho.
+function escolherContaGoogle(email, escritorioId) {
+  let sql = 'SELECT * FROM usuarios WHERE lower(email) = ? AND ativo = 1';
+  const params = [String(email || '').trim().toLowerCase()];
+  if (escritorioId) {
+    sql += ' AND escritorio_id = ?';
+    params.push(escritorioId);
+  }
+  return db.prepare(sql).all(...params);
+}
+
 function googleConfigurado() {
   return !!(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET && process.env.GOOGLE_REDIRECT_URI);
 }
@@ -191,6 +206,10 @@ router.get('/google', (req, res) => {
   // O "state" amarra o retorno a esta sessao e barra CSRF no callback.
   const state = crypto.randomBytes(16).toString('hex');
   req.session.googleState = state;
+  const escritorioPedido = Number(req.query.escritorio_id);
+  req.session.googleEscritorioId = Number.isInteger(escritorioPedido) && escritorioPedido > 0
+    ? escritorioPedido
+    : null;
 
   const params = new URLSearchParams({
     client_id: process.env.GOOGLE_CLIENT_ID,
@@ -215,7 +234,9 @@ router.get('/google/callback', async (req, res) => {
   if (error) return falhar('Login com Google cancelado.');
   if (!code) return falhar('Retorno do Google sem código de autorização.');
   if (!state || state !== req.session.googleState) return falhar('Sessão de login expirada. Tente novamente.');
+  const escritorioPedido = req.session.googleEscritorioId || null;
   delete req.session.googleState;
+  delete req.session.googleEscritorioId;
 
   let perfil;
   try {
@@ -245,9 +266,9 @@ router.get('/google/callback', async (req, res) => {
   }
 
   const email = perfil.email.trim().toLowerCase();
-  const contas = db.prepare('SELECT * FROM usuarios WHERE lower(email) = ? AND ativo = 1').all(email);
+  const contas = escolherContaGoogle(email, escritorioPedido);
   if (contas.length > 1) {
-    return falhar('Este e-mail está em mais de um escritório. Fale com o administrador.');
+    return falhar('Este e-mail está em mais de um escritório. Informe o número do escritório.');
   }
   const usuario = contas[0];
   if (!usuario) {
@@ -269,4 +290,5 @@ router.get('/google/callback', async (req, res) => {
   res.redirect('/');
 });
 
+router.escolherContaGoogle = escolherContaGoogle;
 module.exports = router;

@@ -26,7 +26,9 @@ function gerarSenha(tamanho = 14) {
   return Array.from(bytes, (b) => ALFABETO[b % ALFABETO.length]).join('');
 }
 
-const existente = db.prepare('SELECT id, login FROM usuarios WHERE login = ?').get(LOGIN_ADMIN);
+const existente = db.prepare(
+  'SELECT id, login FROM usuarios WHERE login = ? AND escritorio_id = 1'
+).get(LOGIN_ADMIN);
 
 if (existente) {
   console.log(`Usuario "${LOGIN_ADMIN}" ja existe - nada foi alterado.`);
